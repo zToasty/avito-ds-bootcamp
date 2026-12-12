@@ -1,0 +1,85 @@
+"""Общие признаки и их подготовка для всех экспериментов."""
+import re
+
+import numpy as np
+import pandas as pd
+from sklearn.feature_extraction.text import TfidfVectorizer
+
+CAT_FEATURES = ["category", "location_id"]
+FEATURES = [
+    "pctr",
+    "price",
+    "item_age_days",
+    *CAT_FEATURES,
+    "user_known",
+    "user_history_present",
+    "user_views_7d",
+    "user_item_views_7d",
+    "user_logcat_views_7d",
+    "user_logcat_view_share_7d",
+    "user_item_hours_since_view",
+    "user_logcat_hours_since_view",
+    "user_logcat_median_view_price_7d",
+    "price_vs_user_logcat_median_7d",
+]
+TEXT_FEATURES = [*FEATURES, "query_title_token_overlap", "query_title_char_tfidf_cos"]
+
+HIDDEN = "[скрыто]"
+NON_ALNUM = re.compile(r"[^0-9a-zа-яё]+")
+
+
+def normalize_text(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.lower().replace(HIDDEN, " ")
+    text = NON_ALNUM.sub(" ", text)
+    return " ".join(text.split())
+
+
+def fit_vectorizer(train: pd.DataFrame) -> TfidfVectorizer:
+    """TF-IDF по уникальным query/title только переданной части данных."""
+    texts = pd.concat([train["query"], train["title"]], ignore_index=True).dropna().drop_duplicates()
+    texts = texts.map(normalize_text)
+    texts = texts[texts.str.len() > 0].drop_duplicates()
+    print(f"TF-IDF: {len(texts):,} уникальных текстов", flush=True)
+
+    vectorizer = TfidfVectorizer(
+        analyzer="char",
+        ngram_range=(3, 5),
+        min_df=3,
+        max_features=200_000,
+        sublinear_tf=True,
+        dtype=np.float32,
+    )
+    vectorizer.fit(texts)
+    print(f"TF-IDF: словарь {len(vectorizer.vocabulary_):,}", flush=True)
+    return vectorizer
+
+
+def add_text_features(frame: pd.DataFrame, vectorizer: TfidfVectorizer,
+                      batch_size: int = 50_000) -> pd.DataFrame:
+    """Добавить token overlap и косинус TF-IDF, считая сходство побатчево."""
+    n = len(frame)
+    overlap = np.empty(n, dtype=np.float32)
+    cosine = np.empty(n, dtype=np.float32)
+    queries = frame["query"].to_numpy()
+    titles = frame["title"].to_numpy()
+
+    for start in range(0, n, batch_size):
+        stop = min(start + batch_size, n)
+        q_clean = [normalize_text(value) for value in queries[start:stop]]
+        t_clean = [normalize_text(value) for value in titles[start:stop]]
+
+        for offset, (query, title) in enumerate(zip(q_clean, t_clean)):
+            query_tokens = set(query.split())
+            if query_tokens:
+                overlap[start + offset] = len(query_tokens & set(title.split())) / len(query_tokens)
+
+        q_matrix = vectorizer.transform(q_clean)
+        t_matrix = vectorizer.transform(t_clean)
+        cosine[start:stop] = np.asarray(q_matrix.multiply(t_matrix).sum(axis=1)).ravel()
+        print(f"  текст: {stop:,}/{n:,}", flush=True)
+
+    frame["query_title_token_overlap"] = overlap
+    frame["query_title_char_tfidf_cos"] = cosine
+    return frame

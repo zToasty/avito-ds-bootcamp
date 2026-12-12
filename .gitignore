@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.env
+dataset/
+models/
+catboost_info/
+experiments/
+
+submission.csv
+sample_submission.csv
+submission-top10.txt
+packed_sample_submission.csv
