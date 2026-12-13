@@ -24,6 +24,8 @@ FEATURES = [
 ]
 TEXT_FEATURES = [*FEATURES, "query_title_token_overlap", "query_title_char_tfidf_cos"]
 
+E5_FEATURES = [*TEXT_FEATURES, "embedding_cosine"]
+
 HIDDEN = "[скрыто]"
 NON_ALNUM = re.compile(r"[^0-9a-zа-яё]+")
 
@@ -60,7 +62,7 @@ def add_text_features(frame: pd.DataFrame, vectorizer: TfidfVectorizer,
                       batch_size: int = 50_000) -> pd.DataFrame:
     """Добавить token overlap и косинус TF-IDF, считая сходство побатчево."""
     n = len(frame)
-    overlap = np.empty(n, dtype=np.float32)
+    overlap = np.zeros(n, dtype=np.float32)
     cosine = np.empty(n, dtype=np.float32)
     queries = frame["query"].to_numpy()
     titles = frame["title"].to_numpy()
@@ -82,4 +84,51 @@ def add_text_features(frame: pd.DataFrame, vectorizer: TfidfVectorizer,
 
     frame["query_title_token_overlap"] = overlap
     frame["query_title_char_tfidf_cos"] = cosine
+    return frame
+
+
+def score_titles(query, titles, model):
+    """
+    query - запрос
+    titles - массив названий товаров
+    """
+
+    query_vector = model.encode(
+        f"query: {query}",
+        normalize_embeddings=True,
+    )
+
+    title_vectors = model.encode(
+        ["passage: " + title for title in titles],
+        normalize_embeddings=True,
+    )
+
+    cosine_score = title_vectors @ query_vector
+
+    return cosine_score
+
+
+def add_embedding_feature(frame: pd.DataFrame, model, *, clean_text=False):
+    
+    frame["embedding_cosine"] = np.nan
+
+    for _, group in frame.groupby("search_id", sort=False):
+        rows = group.dropna(subset=["query", "title"])
+        if rows.empty:
+            continue
+        
+        query = rows["query"].iloc[0]
+        titles = rows["title"]
+
+        if clean_text:
+            query = normalize_text(query)
+            titles = titles.map(normalize_text)
+
+        titles = titles[titles.str.strip().ne("")]
+
+        if not query.strip() or titles.empty:
+            continue
+
+        frame.loc[titles.index, "embedding_cosine"] = score_titles(query, titles, model)
+
     return frame

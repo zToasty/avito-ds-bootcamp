@@ -6,6 +6,7 @@ dataset/
 models/
 catboost_info/
 experiments/
+submissions/
 
 submission.csv
 sample_submission.csv
