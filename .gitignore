@@ -5,7 +5,7 @@ __pycache__/
 dataset/
 models/
 catboost_info/
-experiments/
+
 submissions/
 
 submission.csv

@@ -28,7 +28,7 @@ E5_FEATURES = [*TEXT_FEATURES, "embedding_cosine"]
 
 HIDDEN = "[скрыто]"
 NON_ALNUM = re.compile(r"[^0-9a-zа-яё]+")
-
+MODEL_NAME = "intfloat/multilingual-e5-small"
 
 def normalize_text(value) -> str:
     if not isinstance(value, str):
@@ -132,3 +132,53 @@ def add_embedding_feature(frame: pd.DataFrame, model, *, clean_text=False):
         frame.loc[titles.index, "embedding_cosine"] = score_titles(query, titles, model)
 
     return frame
+
+
+def encode_column(column, prefix, encoder, batch_size):
+    """Вернуть векторы уникальных текстов и номер вектора для каждой строки."""
+    # Сначала чистим только уникальные исходные строки.
+    raw_codes, raw_texts = pd.factorize(column, sort=False)
+    cleaned = pd.Index([normalize_text(text) for text in raw_texts])
+
+    # Например, 'DSC-W310' и 'dsc w310' после очистки получат один вектор.
+    clean_codes, unique_texts = pd.factorize(
+        cleaned.where(cleaned != ""),
+        sort=False,
+    )
+
+    row_codes = np.full(len(column), -1, dtype=np.int32)
+    present = raw_codes >= 0
+    row_codes[present] = clean_codes[raw_codes[present]]
+
+    if len(unique_texts) == 0:
+        return row_codes, None
+
+    vectors = encoder.encode(
+        [prefix + text for text in unique_texts],
+        batch_size=batch_size,
+        normalize_embeddings=True,
+        convert_to_numpy=True,
+        show_progress_bar=True,
+    )
+    return row_codes, vectors
+
+
+def add_e5_batched(frame, encoder, batch_size):
+    """Посчитать косинус для каждой пары query/title с сохранением порядка строк."""
+    query_ids, query_vectors = encode_column(
+        frame["query"], "query: ", encoder, batch_size
+    )
+    title_ids, title_vectors = encode_column(
+        frame["title"], "passage: ", encoder, batch_size
+    )
+
+    scores = np.full(len(frame), np.nan, dtype=np.float32)
+    if query_vectors is not None and title_vectors is not None:
+        valid_rows = np.flatnonzero((query_ids >= 0) & (title_ids >= 0))
+        for start in range(0, len(valid_rows), 8192):
+            rows = valid_rows[start : start + 8192]
+            q = query_vectors[query_ids[rows]]
+            t = title_vectors[title_ids[rows]]
+            scores[rows] = np.einsum("ij,ij->i", q, t)
+
+    frame["embedding_cosine"] = scores
